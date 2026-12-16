@@ -2,6 +2,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use deskdive::{
@@ -162,6 +163,7 @@ async fn session(
     headless: bool,
     sound: bool,
     hud_top_offset: u32,
+    model_timeout: Duration,
 ) -> Result<ControlHandle, Error> {
     let overlay: Arc<dyn Overlay> = if headless {
         Arc::new(overlay::NoopOverlay)
@@ -174,7 +176,11 @@ async fn session(
         } else {
             None
         };
-    Ok(control::start_control(Default::default(), desktop, overlay, audio, models).await?)
+    let config = control::ControlConfig {
+        model_timeout,
+        ..Default::default()
+    };
+    Ok(control::start_control(config, desktop, overlay, audio, models).await?)
 }
 
 /// Whether a question may be put to the user. `deskdive mcp` never asks, even
@@ -390,7 +396,15 @@ async fn execute(cli: Cli) -> Result<(), Error> {
                     "No brain selected. Set DEEPSEEK_API_KEY or GEMINI_API_KEY, or choose a profile with --config."
                 );
             }
-            let control = session(desktop, models, headless, !text_only, hud_top_offset).await?;
+            let control = session(
+                desktop,
+                models,
+                headless,
+                !text_only,
+                hud_top_offset,
+                config.model_timeout(),
+            )
+            .await?;
             let result = interactive::run(&control, prompt).await;
             control.stop().await?;
             result?;
@@ -404,6 +418,7 @@ async fn execute(cli: Cli) -> Result<(), Error> {
                         false,
                         false,
                         hud_top_offset,
+                        config.model_timeout(),
                     )
                     .await?,
                 )
@@ -426,7 +441,15 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         }
         Command::Mcp { headless, .. } => {
             let headless = headless || !desktop.capabilities().capture;
-            let control = session(desktop, models, headless, false, hud_top_offset).await?;
+            let control = session(
+                desktop,
+                models,
+                headless,
+                false,
+                hud_top_offset,
+                config.model_timeout(),
+            )
+            .await?;
             tracing::info!("MCP ready on standard I/O");
             let result = mcp::serve_stdio(control.clone()).await;
             control.stop().await?;

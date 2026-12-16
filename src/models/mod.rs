@@ -201,6 +201,9 @@ pub struct RoutingConfig {
     pub profiles: BTreeMap<String, ProfileConfig>,
     /// Optional local pixel-change check in virtual desktop coordinates.
     pub verify_roi: Option<Rect>,
+    /// Budget for one model turn and for the exchange that drives it. Omitted
+    /// keeps the 60 s default that cloud planners already meet.
+    pub model_timeout_secs: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -275,5 +278,26 @@ mod tests {
     fn profiles_reject_literal_keys() {
         let profile = "adapter = 'aggregate'\napi_key = 'literal'";
         assert!(toml::from_str::<ProfileConfig>(profile).is_err());
+    }
+
+    #[test]
+    fn model_timeout_defaults_to_a_minute_and_accepts_a_larger_budget() {
+        let routes = r#"
+            [routing]
+            speech = "disabled"
+            brain = "fast"
+            motor = "direct"
+            verify = "os"
+        "#;
+        let default = RoutingConfig::from_toml_str(routes).unwrap();
+        assert_eq!(default.model_timeout(), std::time::Duration::from_secs(60));
+
+        let slow =
+            RoutingConfig::from_toml_str(&format!("model_timeout_secs = 300\n{routes}")).unwrap();
+        assert_eq!(slow.model_timeout(), std::time::Duration::from_secs(300));
+
+        let error = RoutingConfig::from_toml_str(&format!("model_timeout_secs = 0\n{routes}"))
+            .expect_err("a zero budget is rejected");
+        assert!(error.to_string().contains("at least one second"));
     }
 }

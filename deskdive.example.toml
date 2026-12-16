@@ -1,6 +1,11 @@
 # Run with deskdive run --config deskdive.example.toml
 # Keep credentials in your environment or ~/.config/deskdive/env.
 # The selected brain receives commands and screen captures.
+#
+# Budget for one model turn and the exchange that drives it. Omitted keeps
+# 60 s, which cloud planners meet; a local planner on an integrated GPU needs
+# minutes for a compound task.
+# model_timeout_secs = 300
 [routing]
 speech = "disabled"
 brain = "fast"

@@ -182,6 +182,11 @@ pub struct ControlStatus {
     pub review_id: Option<u64>,
 }
 
+/// Budget for one model turn and for the exchange that drives it. Providers
+/// that run on the local GPU take seconds per turn, so routing configs may
+/// raise it; cloud planners finish well inside the default.
+pub const MODEL_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Clone, Debug)]
 pub struct ControlConfig {
     pub deadband_px: f64,
@@ -197,7 +202,7 @@ impl Default for ControlConfig {
             deadband_px: 6.,
             double_escape_window: Duration::from_millis(400),
             review_timeout: Duration::from_secs(10),
-            model_timeout: Duration::from_secs(60),
+            model_timeout: MODEL_TIMEOUT,
             capture: CaptureRequest::default(),
         }
     }

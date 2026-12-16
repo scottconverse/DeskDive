@@ -1,5 +1,5 @@
 //! Resolve only active profiles. The parsed configuration never owns an API key.
-use std::{collections::BTreeMap, env, fmt, fs, path::Path, sync::Arc};
+use std::{collections::BTreeMap, env, fmt, fs, path::Path, sync::Arc, time::Duration};
 
 use futures::{FutureExt, future::BoxFuture};
 use url::Url;
@@ -9,6 +9,7 @@ use super::{
     motor, speech, verify,
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
+use crate::control;
 
 /// Local observations, direct coordinates and OS checks work without credentials.
 impl Default for RoutingConfig {
@@ -22,11 +23,18 @@ impl Default for RoutingConfig {
             },
             profiles: BTreeMap::new(),
             verify_roi: None,
+            model_timeout_secs: None,
         }
     }
 }
 
 impl RoutingConfig {
+    /// A local planner on an integrated GPU needs minutes where a cloud planner
+    /// needs milliseconds, so the budget is per configuration, not fixed.
+    pub fn model_timeout(&self) -> Duration {
+        self.model_timeout_secs
+            .map_or(control::MODEL_TIMEOUT, Duration::from_secs)
+    }
     /// Prefer duplex speech for voice sessions and fast chat for typed commands.
     pub fn interactive(text_only: bool) -> Self {
         let mut config = Self::default();
@@ -64,6 +72,11 @@ impl RoutingConfig {
         {
             return Err(ModelError::Config(
                 "Verification region must have positive dimensions".into(),
+            ));
+        }
+        if config.model_timeout_secs == Some(0) {
+            return Err(ModelError::Config(
+                "Model timeout must be at least one second".into(),
             ));
         }
         Ok(config)
