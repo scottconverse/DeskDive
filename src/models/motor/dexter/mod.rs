@@ -21,7 +21,7 @@ use super::{
     Ctx, Input, ModelError, Motor, MotorEvent, MotorGoal, MotorStatus, Observation, Output,
     ProfileConfig, Target, cancellable, telemetry, valid_point,
 };
-use crate::desktop::{NormPoint, PointerState};
+use crate::desktop::{MouseButton, NormPoint, PointerState};
 use crate::models::TimedPointerState;
 use wire::{Actions, Config, Reply, Request, Socket, Status, VERSION, View};
 
@@ -168,7 +168,13 @@ impl Dexter {
         {
             return Err(ModelError::Config("Invalid v106 session ID".into()));
         }
-        let locate = matches!(goal, MotorGoal::Locate { .. });
+        let finish = Finish {
+            locate: matches!(goal, MotorGoal::Locate { .. }),
+            click: match &goal {
+                MotorGoal::Click { button, count, .. } => Some((*button, u32::from(*count))),
+                _ => None,
+            },
+        };
         let text = instruction(goal)?;
         let start = async {
             let Some(first) = observations.next().await else {
@@ -212,7 +218,7 @@ impl Dexter {
                 (first, jpeg),
                 observations,
                 tx,
-                locate,
+                finish,
             )
             .await
         };
@@ -375,6 +381,13 @@ fn state(obs: &Observation) -> Result<[f64; 5], ModelError> {
     ])
 }
 
+/// Conditions that let a played burst finish the goal early.
+#[derive(Clone, Copy)]
+struct Finish {
+    locate: bool,
+    click: Option<(MouseButton, u32)>,
+}
+
 async fn play(
     socket: &mut Socket,
     config: &Config,
@@ -382,8 +395,9 @@ async fn play(
     (first, jpeg): (Observation, Vec<u8>),
     observations: Input<Observation>,
     tx: &Sender,
-    locate: bool,
+    finish: Finish,
 ) -> Result<MotorStatus, ModelError> {
+    let Finish { locate, click } = finish;
     let origin = first.captured_at;
     let mut last_capture = origin;
     let bounds = first.bounds;
@@ -406,6 +420,11 @@ async fn play(
     let mut awaiting_ack = None;
     let mut pending = None;
     let mut eof = false;
+    // The worker's task-status head reports none on ordinary desktop steps, so a
+    // click would otherwise run to the model deadline. Count the presses the
+    // bursts actually play and finish once the goal's count is satisfied.
+    let mut presses = 0u32;
+    let mut held = false;
     // Send the intermediate captures while the worker is computing a burst.
     // Bound the queue to one outstanding ack and one inference request.
     while !eof || awaiting_ack.is_some() || pending.is_some() {
@@ -431,6 +450,21 @@ async fn play(
                             return Err(ModelError::Protocol("Mismatched VLA actions".into()));
                         }
                         let states = pointer.burst(&action, config)?;
+                        if let Some((button, _)) = click {
+                            for sample in &states {
+                                let down = match button {
+                                    MouseButton::Left => sample.state.left,
+                                    MouseButton::Right => sample.state.right,
+                                    MouseButton::Middle => {
+                                        sample.state.left || sample.state.right
+                                    }
+                                };
+                                if down && !held {
+                                    presses = presses.saturating_add(1);
+                                }
+                                held = down;
+                            }
+                        }
                         telemetry::record(|trace| trace.steps.push(telemetry::Step {
                             observation_id: oid, frame_id: id, elapsed: Instant::now() - started,
                             old_frame_id: action.old_frame_id, first_frame_id: action.first_frame_id,
@@ -456,7 +490,9 @@ async fn play(
                         };
                         tx.send(Ok(event))
                             .await.map_err(|_| ModelError::Cancelled)?;
-                        if matches!(action.step_status, Some(Status::Complete)) {
+                        if click.is_some_and(|(_, count)| presses >= count)
+                            || matches!(action.step_status, Some(Status::Complete))
+                        {
                             return Ok(MotorStatus::Completed);
                         }
                     }

@@ -32,6 +32,14 @@ fn locate(query: &str) -> MotorGoal {
     }
 }
 
+fn click_once(query: &str) -> MotorGoal {
+    MotorGoal::Click {
+        query: Target::Query(query.into()),
+        button: MouseButton::Left,
+        count: 1,
+    }
+}
+
 #[tokio::test]
 async fn direct_drag_resolves_both_endpoints_in_one_observation() {
     let motor = motor::build(&profile("direct", None), None).unwrap();
@@ -1093,5 +1101,39 @@ async fn unsolicited_actions_are_rejected_even_when_the_capture_stream_is_idle()
         timeout(Duration::from_secs(1), output.next()).await,
         Ok(Some(Err(ModelError::Protocol(_))))
     ));
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn dexter_finishes_a_click_on_its_press_when_the_step_status_stays_none() {
+    let (tcp, url) = ws::listener().await;
+    let server = tokio::spawn(async move {
+        let (mut socket, sid) = ws::begin(tcp).await;
+        let obs = ws::ack(&mut socket, &sid).await;
+        ws::send(&mut socket, ws::actions(&obs, "none")).await;
+        ws::end(&mut socket, &sid).await;
+    });
+    let motor = motor::build(&profile("vla-msgpack", Some(url)), None).unwrap();
+    let frames = stream::iter([observation(77)])
+        .chain(stream::pending())
+        .boxed();
+    let events = motor
+        .run(ctx(), click_once("Edit"), frames)
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert!(matches!(
+        &events[0],
+        MotorEvent::Samples {
+            observation_id: 77,
+            ..
+        }
+    ));
+    assert_eq!(
+        events[1],
+        MotorEvent::Finished {
+            status: MotorStatus::Completed
+        }
+    );
     server.await.unwrap();
 }
