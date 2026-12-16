@@ -38,21 +38,35 @@ impl Work {
     }
 
     pub async fn capture(&mut self, request: CaptureRequest) -> Result<Observation, ControlError> {
-        if self.ctx.cancellation_token.is_cancelled() {
-            return Err(ModelError::Cancelled.into());
+        let mut request = request;
+        loop {
+            if self.ctx.cancellation_token.is_cancelled() {
+                return Err(ModelError::Cancelled.into());
+            }
+            let result = async {
+                self.wait(self.overlay.hide_for_capture()).await?;
+                self.wait(self.desktop.observe(request.clone())).await
+            }
+            .await;
+            // Restoration must run even if the generation was cancelled during capture.
+            let restored = self.overlay.restore_after_capture().await;
+            let observation = result?;
+            restored?;
+            if request.monitor_id.is_none() {
+                // A virtual-desktop frame squeezes each window's controls down to
+                // a few pixels, which the planner and the motor cannot ground.
+                // Once the frame names the display holding the active window,
+                // capture that display instead. Scoping is one level deep, so
+                // the second pass cannot recurse.
+                if let Some(scoped) = scope(&observation) {
+                    request = scoped;
+                    continue;
+                }
+            }
+            self.capture_request = request;
+            self.last = Some(observation.clone());
+            return Ok(observation);
         }
-        let result = async {
-            self.wait(self.overlay.hide_for_capture()).await?;
-            self.wait(self.desktop.observe(request.clone())).await
-        }
-        .await;
-        // Restoration must run even if the generation was cancelled during capture.
-        let restored = self.overlay.restore_after_capture().await;
-        let observation = result?;
-        restored?;
-        self.capture_request = request;
-        self.last = Some(observation.clone());
-        Ok(observation)
     }
 
     pub async fn before(&mut self) -> Result<Observation, ControlError> {
@@ -246,4 +260,37 @@ pub(super) fn executed(receipt: Receipt, grounding: Option<Duration>) -> ResultM
         },
         receipt,
     }
+}
+
+/// Longest edge handed to the planner and the motor. Both downscale further on
+/// their own, so this only has to keep a single window legible.
+const CAPTURE_LIMIT: (u32, u32) = (1280, 720);
+
+/// Scope an unscoped capture to the display the user is working on.
+fn scope(observation: &Observation) -> Option<CaptureRequest> {
+    let focus = observation
+        .active_window
+        .as_ref()
+        .and_then(|window| window.bounds)
+        .and_then(|rect| {
+            let x = rect.x + (rect.width / 2) as i32;
+            let y = rect.y + (rect.height / 2) as i32;
+            observation
+                .monitors
+                .iter()
+                .find(|monitor| covers(monitor.bounds, x, y))
+        })
+        .or_else(|| observation.monitors.iter().find(|monitor| monitor.primary))
+        .or_else(|| observation.monitors.first())?;
+    Some(CaptureRequest {
+        monitor_id: Some(focus.id.clone()),
+        max_size: Some(CAPTURE_LIMIT),
+    })
+}
+
+fn covers(bounds: Rect, x: i32, y: i32) -> bool {
+    x >= bounds.x
+        && y >= bounds.y
+        && x < bounds.x + bounds.width as i32
+        && y < bounds.y + bounds.height as i32
 }
