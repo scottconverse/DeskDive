@@ -1,8 +1,7 @@
 name: Fork build macOS
 
 on:
-  push:
-    branches: ["**"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -10,7 +9,7 @@ permissions:
 jobs:
   build:
     name: Build aarch64-apple-darwin
-    runs-on: macos-14
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
