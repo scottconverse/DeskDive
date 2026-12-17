@@ -70,6 +70,10 @@ fn absolute(pixel: i32, origin: i32, extent: u32) -> Result<i32, DesktopError> {
 }
 
 pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
+    // SendInput maps absolute coordinates through the calling thread's DPI
+    // awareness. Measure and send in the same physical-pixel context, or
+    // layouts that mix scale factors land off target, even on other monitors.
+    let _pixels = PhysicalPixels::enter().map_err(backend)?;
     let bounds = gdi::workspace().map_err(backend)?;
     mouse(
         absolute(x, bounds.x, bounds.width)?,

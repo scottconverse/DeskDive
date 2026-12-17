@@ -192,6 +192,8 @@ impl Driver for Win32Desktop {
     }
 
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
+        // An unaware thread reads DPI-virtualized coordinates on scaled monitors.
+        let _pixels = PhysicalPixels::enter().map_err(backend)?;
         let mut point = POINT::default();
         unsafe {
             if GetPhysicalCursorPos(&mut point) == 0 {
@@ -237,5 +239,56 @@ impl Driver for Win32Desktop {
             input_injection: true,
             physical_input_monitoring: input::Hooks::install().is_ok(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn physical_cursor() -> (i32, i32) {
+        let _pixels = PhysicalPixels::enter().unwrap();
+        let mut point = POINT::default();
+        assert_ne!(unsafe { GetPhysicalCursorPos(&mut point) }, 0);
+        (point.x, point.y)
+    }
+
+    // Mixed-scale layouts (for example 100% beside 125%) are the regression
+    // case, and CI runners have one unscaled display. Run on real hardware:
+    // cargo test --locked pointer_lands_and_reads_back -- --ignored
+    #[test]
+    #[ignore = "moves the real cursor across every monitor"]
+    fn pointer_lands_and_reads_back_on_every_monitor() {
+        let desktop = Win32Desktop::new().unwrap();
+        let start = physical_cursor();
+        let mut failures = Vec::new();
+        for monitor in desktop.monitors().unwrap() {
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = monitor.bounds;
+            let at = |fx: i64, fy: i64| {
+                (
+                    x + (i64::from(width) * fx / 10) as i32,
+                    y + (i64::from(height) * fy / 10) as i32,
+                )
+            };
+            for target in [at(1, 1), at(5, 5), at(9, 9)] {
+                desktop.move_to(target.0, target.1).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                let landed = physical_cursor();
+                let reported = desktop.pointer().unwrap().map(|(x, y, ..)| (x, y));
+                if landed != target || reported != Some(target) {
+                    failures.push(format!(
+                        "{} at {}x: target {target:?}, landed {landed:?}, reported {reported:?}",
+                        monitor.id, monitor.scale_factor
+                    ));
+                }
+            }
+        }
+        let _ = desktop.move_to(start.0, start.1);
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }
