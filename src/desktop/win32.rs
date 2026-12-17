@@ -291,4 +291,46 @@ mod tests {
         let _ = desktop.move_to(start.0, start.1);
         assert!(failures.is_empty(), "{failures:#?}");
     }
+
+    // pointer() must enter PhysicalPixels itself: a DPI-unaware caller would
+    // otherwise read virtualized coordinates on a scaled monitor.
+    // cargo test --locked pointer_reports_physical_pixels -- --ignored
+    #[test]
+    #[ignore = "moves the real cursor and requires a scaled monitor"]
+    fn pointer_reports_physical_pixels_from_an_unaware_thread() {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_UNAWARE, SetThreadDpiAwarenessContext,
+        };
+
+        let desktop = Win32Desktop::new().unwrap();
+        let monitor = desktop
+            .monitors()
+            .unwrap()
+            .into_iter()
+            .max_by(|a, b| a.scale_factor.total_cmp(&b.scale_factor))
+            .unwrap();
+        if (monitor.scale_factor - 1.0).abs() < f64::EPSILON {
+            eprintln!("skipped: no scaled monitor");
+            return;
+        }
+        let target = (
+            monitor.bounds.x + monitor.bounds.width as i32 / 2,
+            monitor.bounds.y + monitor.bounds.height as i32 / 2,
+        );
+        let start = physical_cursor();
+        desktop.move_to(target.0, target.1).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+        assert!(!previous.is_null(), "{}", io::Error::last_os_error());
+        let reported = desktop.pointer().unwrap().map(|(x, y, ..)| (x, y));
+        unsafe { SetThreadDpiAwarenessContext(previous) };
+        let _ = desktop.move_to(start.0, start.1);
+        assert_eq!(
+            reported,
+            Some(target),
+            "{} at {}x",
+            monitor.id,
+            monitor.scale_factor
+        );
+    }
 }
