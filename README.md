@@ -1,3 +1,5 @@
+> This is Scott Converse's fork of [lymvista/DeskDive](https://github.com/lymvista/DeskDive), kept for reference. For downloads, releases and support, use the original project.
+
 <div align="center">
 
 <picture>
